@@ -6,7 +6,7 @@ import { ContextBuilder, type Gathered } from "./context";
 import { Library } from "./library";
 import { HistoryStore } from "./history";
 import { ActionRunner } from "./actions";
-import { detectClaude, claudeVersion } from "./runner";
+import { agentVersion } from "./runner";
 import { DEFAULT_SETTINGS, StudioSettingTab, type StudioSettings } from "./settings";
 import { closeAllCards, inlineExtension } from "./editor/inline";
 import { ghostExtension, suggestContinuation } from "./editor/ghost";
@@ -69,7 +69,7 @@ export default class ClaudeStudio extends Plugin {
     this.registerEvent(this.app.vault.on("rename", (f, old) => (touchLibrary(f), touchLibrary(old))));
     this.registerEvent(this.library.on("changed", () => this.registerActionCommands()));
 
-    if (!this.settings.claudePath) void detectClaude().then((p) => p && (this.core.detectedPath = p));
+    this.core.detectInBackground();
 
     this.app.workspace.onLayoutReady(async () => {
       const lib = normalizePath(this.settings.libraryFolder);
@@ -169,7 +169,8 @@ export default class ClaudeStudio extends Plugin {
       u.empty();
       setIcon(u.createSpan({ cls: "cs-status-icon" }), "gauge");
       u.removeClass("is-high", "is-full");
-      if (w && !stale) {
+      // Only Claude Code reports its limits in the stream; the item stays as a link to the view.
+      if (w && !stale && this.core.agent().reportsUsage) {
         u.createSpan({ text: `${Math.round(w.utilization * 100)}%` });
         const lvl = usageLevel(w.utilization);
         if (lvl !== "ok") u.addClass(`is-${lvl}`);
@@ -231,8 +232,9 @@ export default class ClaudeStudio extends Plugin {
       name: t("command.testConnection"),
       icon: "plug",
       callback: async () => {
+        const exe = this.core.cliPath();
         try {
-          new Notice(t("notice.cliVersion", { version: await claudeVersion(this.claudePath()), path: this.claudePath() }));
+          new Notice(t("notice.cliVersion", { version: await agentVersion(this.core.agent(), exe), path: exe }));
         } catch (e) {
           new Notice(t("notice.cliUnreachable", { error: (e as Error).message }));
         }

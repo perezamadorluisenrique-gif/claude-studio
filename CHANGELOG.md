@@ -4,6 +4,12 @@ The release workflow uses the section named after the version being released
 as the release description, so every version needs one. `npm version <x.y.z>`
 renames the `Unreleased` heading below to that version.
 
+## 0.2.0
+
+- Pick your agent: besides Claude Code, Claude Studio now runs OpenAI Codex CLI and Google Gemini CLI, each with its own path, Detect and Test, models and "Use my subscription" switch. Actions written for Claude keep working on the others.
+- The chat can change notes, and by default you approve every change: the agent proposes it, you see a diff, and only Accept writes it (and Undo takes it back). Or let the agent edit directly: your notes are snapshotted first, the turn lists every file it changed, and Revert all puts them back. Or keep the chat read only.
+- Codex and Gemini CLI can't take the plugin's deny rules, so with them excluded notes are kept out of what the plugin sends and the agent is asked not to open them; settings and the chat say so.
+
 ## 0.1.4
 
 - Tidied the stylesheet by removing duplicate CSS declarations; no visual change.

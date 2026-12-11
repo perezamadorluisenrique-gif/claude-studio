@@ -1151,3 +1151,81 @@ a.cs-broken,
     transition: none;
   }
 }
+
+/* Agent edits in the chat: proposals to review, or what a direct-edit turn changed */
+.cs-edits:empty {
+  display: none;
+}
+.cs-edit-card {
+  margin-top: 6px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--cs-radius-sm);
+  background: var(--cs-surface-2);
+  font-size: var(--font-ui-small);
+}
+.cs-edit-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+.cs-edit-title {
+  flex: 1;
+  font-weight: var(--font-semibold);
+}
+.cs-edit-icon svg {
+  width: 14px;
+  height: 14px;
+}
+.cs-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+}
+.cs-edit-kind {
+  font-size: 11px;
+  padding: 0 6px;
+  border-radius: 999px;
+  color: var(--cs-faint);
+  background: var(--background-primary);
+}
+.cs-edit-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+.cs-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.cs-edit-head button,
+.cs-edit-actions button {
+  font-size: 12px;
+  padding: 2px 8px;
+  height: auto;
+}
+.cs-edit-status {
+  font-size: 11px;
+  color: var(--cs-faint);
+}
+.cs-edit-row.is-rejected .cs-edit-path,
+.cs-edit-row.is-deleted .cs-edit-path {
+  text-decoration: line-through;
+  color: var(--cs-faint);
+}
+.cs-edit-row.is-failed .cs-edit-status {
+  color: var(--text-error);
+}
+.cs-mode.is-direct {
+  color: var(--text-warning, var(--color-orange));
+}
+.cs-chat-warn {
+  margin: 12px 0 0;
+  text-align: left;
+}

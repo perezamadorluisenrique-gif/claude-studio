@@ -3,87 +3,15 @@ import { t } from "./i18n";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { AGENTS, agentEnv, quoteForCmd, type AgentAdapter, type AgentEvent, type AgentId, type AgentRequest, type RateLimitInfo, type RunResult } from "./agents.ts";
+
+export type { RateLimitInfo, RunResult, UsageWindow } from "./agents.ts";
+export { parseRateLimit } from "./agents.ts";
 
 const IS_WIN = process.platform === "win32";
 
-export interface RunRequest {
-  prompt: string;
+export interface RunRequest extends AgentRequest {
   cwd: string;
-  /** Appended to Claude Code's own system prompt (CLAUDE.md is still loaded). */
-  system?: string;
-  model?: string;
-  /** null/undefined = CLI defaults, [] = no tools at all, otherwise the exact built-in set. */
-  tools?: string[] | null;
-  sessionId?: string;
-  addDirs?: string[];
-  maxTurns?: number;
-  /** Quick inline actions don't need to clutter `claude --resume`. */
-  persist?: boolean;
-  /** Extra settings JSON (used for deny rules that must also cover --add-dir folders). */
-  settings?: object;
-}
-
-export interface RunResult {
-  text: string;
-  sessionId: string;
-  isError: boolean;
-  costUsd: number;
-  durationMs: number;
-  inputTokens: number;
-  outputTokens: number;
-}
-
-/** One usage window as the CLI reports it (`rate_limit_event`); utilization is 0..1, resetsAt in epoch seconds. */
-export interface UsageWindow {
-  utilization: number;
-  resetsAt: number;
-}
-
-export interface RateLimitInfo {
-  /** "allowed", "allowed_warning" or "rejected". */
-  status: string;
-  rateLimitType?: string;
-  resetsAt?: number;
-  windows: Record<string, UsageWindow>;
-}
-
-/** The `rate_limit_info` object of a `rate_limit_event` in the CLI's stream. */
-interface RawRateLimit {
-  status?: string;
-  rateLimitType?: string;
-  resetsAt?: number | string;
-  unifiedWindows?: Record<string, { utilization?: unknown; resetsAt?: number | string } | null>;
-}
-
-export function parseRateLimit(m: { rate_limit_info?: RawRateLimit } | null | undefined): RateLimitInfo | null {
-  const i = m?.rate_limit_info;
-  if (!i) return null;
-  const windows: Record<string, UsageWindow> = {};
-  for (const [k, w] of Object.entries(i.unifiedWindows ?? {})) {
-    if (typeof w?.utilization === "number") windows[k] = { utilization: w.utilization, resetsAt: Number(w.resetsAt) || 0 };
-  }
-  return { status: String(i.status ?? "allowed"), rateLimitType: i.rateLimitType, resetsAt: Number(i.resetsAt) || undefined, windows };
-}
-
-/** One line of the CLI's `stream-json` output; only the fields the plugin reads. */
-interface StreamLine {
-  type?: string;
-  subtype?: string;
-  session_id?: string;
-  event?: { type?: string; delta?: { type?: string; text?: string } };
-  message?: { content?: { type?: string; name?: string; input?: ToolInput; text?: string }[] };
-  rate_limit_info?: RawRateLimit;
-  result?: unknown;
-  is_error?: boolean;
-  total_cost_usd?: number;
-  duration_ms?: number;
-  usage?: { input_tokens?: number; output_tokens?: number };
-}
-
-interface ToolInput {
-  file_path?: string;
-  pattern?: string;
-  path?: string;
 }
 
 export interface RunCallbacks {
@@ -101,7 +29,7 @@ export interface RunHandle {
   readonly done: Promise<RunResult | null>;
 }
 
-/** Resolve the npm `claude.cmd` shim to the native exe it launches, so we can spawn without a shell. */
+/** Resolve an npm `.cmd` shim to the native exe it launches, so we can spawn without a shell. */
 export function resolveExecutable(p: string): string {
   if (!IS_WIN || !p.toLowerCase().endsWith(".cmd") || !fs.existsSync(p)) return p;
   try {
@@ -117,31 +45,17 @@ export function resolveExecutable(p: string): string {
   return p;
 }
 
-/** Candidate install locations, most specific first. */
-export function candidatePaths(): string[] {
-  const home = os.homedir();
-  if (IS_WIN) {
-    const appData = process.env.APPDATA ?? path.join(home, "AppData", "Roaming");
-    return [
-      path.join(home, ".local", "bin", "claude.exe"),
-      path.join(appData, "npm", "claude.cmd"),
-      path.join(home, ".claude", "local", "claude.exe"),
-    ];
-  }
-  return [
-    path.join(home, ".local", "bin", "claude"),
-    path.join(home, ".claude", "local", "claude"),
-    "/opt/homebrew/bin/claude",
-    "/usr/local/bin/claude",
-  ];
+/** Candidate install locations of one agent's CLI, most specific first. */
+export function candidatePaths(agent: AgentAdapter = AGENTS.claude): string[] {
+  return agent.installPaths({ home: os.homedir(), platform: process.platform, appData: process.env.APPDATA });
 }
 
-/** Find the CLI: known locations first, then `where`/`which` through a login shell. */
-export async function detectClaude(): Promise<string | null> {
-  for (const c of candidatePaths()) if (fs.existsSync(c)) return resolveExecutable(c);
+/** Find a CLI: known locations first, then `where`/`which` through a login shell. */
+export async function detectAgent(agent: AgentAdapter): Promise<string | null> {
+  for (const c of candidatePaths(agent)) if (fs.existsSync(c)) return resolveExecutable(c);
   return new Promise((resolve) => {
     const cmd = IS_WIN ? "where" : "/bin/sh";
-    const args = IS_WIN ? ["claude"] : ["-lc", "command -v claude"];
+    const args = IS_WIN ? [agent.command] : ["-lc", `command -v ${agent.command}`];
     execFile(cmd, args, { windowsHide: true }, (err, stdout) => {
       if (err) return resolve(null);
       const lines = stdout.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -151,58 +65,39 @@ export async function detectClaude(): Promise<string | null> {
   });
 }
 
-export function buildEnv(stripApiKey: boolean): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  const pathKey = Object.keys(env).find((k) => k.toLowerCase() === "path") ?? "PATH";
-  const extra = candidatePaths().map((p) => path.dirname(p));
-  env[pathKey] = [...extra, env[pathKey] ?? ""].filter(Boolean).join(path.delimiter);
-  // With an API key in the environment the CLI bills the API instead of the subscription.
-  if (stripApiKey) {
-    delete env.ANTHROPIC_API_KEY;
-    delete env.ANTHROPIC_AUTH_TOKEN;
-  }
-  return env;
+export function detectClaude(): Promise<string | null> {
+  return detectAgent(AGENTS.claude);
 }
 
-export function buildArgs(req: RunRequest): string[] {
-  // --strict-mcp-config: none of our runs use MCP, and loading the user's servers costs seconds per call.
-  const args = ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--strict-mcp-config"];
-  if (req.model) args.push("--model", req.model);
-  if (req.system) args.push("--append-system-prompt", req.system);
-  if (req.tools) args.push("--tools", req.tools.join(","));
-  if (req.sessionId) args.push("--resume", req.sessionId);
-  if (req.maxTurns) args.push("--max-turns", String(req.maxTurns));
-  if (req.persist === false) args.push("--no-session-persistence");
-  if (req.settings) args.push("--settings", JSON.stringify(req.settings));
-  for (const d of req.addDirs ?? []) args.push("--add-dir", d);
-  return args;
+export function buildEnv(stripApiKey: boolean, agent: AgentAdapter = AGENTS.claude): NodeJS.ProcessEnv {
+  // With an API key in the environment a CLI bills the API instead of the subscription.
+  return agentEnv(process.env, agent, stripApiKey, candidatePaths(agent).map((p) => path.dirname(p)), path.delimiter);
 }
 
-function summarizeTool(input: ToolInput | undefined): string {
-  if (!input) return "";
-  if (input.file_path) return path.basename(String(input.file_path));
-  if (input.pattern) return String(input.pattern);
-  if (input.path) return String(input.path);
-  return "";
+/** Claude Code's arguments (kept for callers and tests written before the other agents). */
+export function buildArgs(req: Omit<RunRequest, "access"> & { access?: RunRequest["access"] }): string[] {
+  return AGENTS.claude.args({ access: "read", ...req });
 }
 
-export function runClaude(
-  claudePath: string,
-  req: RunRequest,
-  cb: RunCallbacks,
-  opts: { stripApiKey?: boolean } = {},
-): RunHandle {
-  const exe = resolveExecutable(claudePath || "claude");
-  const useShell = IS_WIN && exe.toLowerCase().endsWith(".cmd");
+/** A Windows `.cmd` shim can only run through cmd.exe, which needs every argument quoted. */
+function spawnPlan(exe: string, args: string[]): { file: string; args: string[]; shell: boolean } {
+  const shell = IS_WIN && exe.toLowerCase().endsWith(".cmd");
+  return shell ? { file: quoteForCmd(exe), args: args.map(quoteForCmd), shell } : { file: exe, args, shell };
+}
+
+/** The only place a CLI process is started. */
+export function runAgent(agent: AgentAdapter, exePath: string, req: RunRequest, cb: RunCallbacks, opts: { stripApiKey?: boolean } = {}): RunHandle {
+  const exe = resolveExecutable(exePath || agent.command);
+  const plan = spawnPlan(exe, agent.args(req));
   let resolveDone!: (r: RunResult | null) => void;
   const done = new Promise<RunResult | null>((r) => (resolveDone = r));
 
   let proc: ChildProcessWithoutNullStreams;
   try {
-    proc = spawn(exe, buildArgs(req), {
+    proc = spawn(plan.file, plan.args, {
       cwd: req.cwd,
-      env: buildEnv(opts.stripApiKey ?? true),
-      shell: useShell,
+      env: buildEnv(opts.stripApiKey ?? true, agent),
+      shell: plan.shell,
       windowsHide: true,
     });
   } catch (err) {
@@ -212,54 +107,39 @@ export function runClaude(
     return { cancel() {}, done };
   }
 
+  const parser = agent.parser(req);
   let buf = "";
   let stderr = "";
   let result: RunResult | null = null;
   let cancelled = false;
   let spawnError = false;
-  let sessionId = req.sessionId ?? "";
-  let streamed = false;
+  let reportedError = false;
 
+  const emit = (events: AgentEvent[]) => {
+    for (const e of events) {
+      if (e.kind === "init") cb.onInit?.(e.sessionId);
+      else if (e.kind === "delta") cb.onDelta?.(e.text);
+      else if (e.kind === "tool") cb.onTool?.(e.name, e.summary);
+      else if (e.kind === "rateLimit") cb.onRateLimit?.(e.info);
+      else if (e.kind === "error") {
+        reportedError = true;
+        cb.onError?.(e.message);
+      } else if (e.kind === "result") {
+        const r = { ...e.result };
+        if (r.turnLimit) r.text = t("error.turnLimit");
+        result = r;
+        cb.onResult?.(r);
+      }
+    }
+  };
   const handle = (line: string) => {
-    let m: StreamLine;
+    let m: unknown;
     try {
-      m = JSON.parse(line) as StreamLine;
+      m = JSON.parse(line);
     } catch {
       return;
     }
-    if (m.type === "system" && m.subtype === "init") {
-      sessionId = m.session_id ?? sessionId;
-      cb.onInit?.(sessionId);
-    } else if (m.type === "stream_event") {
-      const d = m.event?.delta;
-      if (m.event?.type === "content_block_delta" && d?.type === "text_delta" && d.text) {
-        streamed = true;
-        cb.onDelta?.(d.text);
-      }
-    } else if (m.type === "assistant") {
-      for (const b of m.message?.content ?? []) {
-        if (b.type === "tool_use") cb.onTool?.(b.name ?? "", summarizeTool(b.input));
-        // Without partial messages (older CLIs) the full text arrives here instead.
-        else if (b.type === "text" && !streamed && b.text) cb.onDelta?.(b.text);
-      }
-      streamed = false;
-    } else if (m.type === "rate_limit_event") {
-      const info = parseRateLimit(m);
-      if (info) cb.onRateLimit?.(info);
-    } else if (m.type === "result") {
-      const r: RunResult = {
-        text: typeof m.result === "string" ? m.result : "",
-        sessionId: m.session_id ?? sessionId,
-        isError: !!m.is_error || (!!m.subtype && m.subtype !== "success"),
-        costUsd: m.total_cost_usd ?? 0,
-        durationMs: m.duration_ms ?? 0,
-        inputTokens: m.usage?.input_tokens ?? 0,
-        outputTokens: m.usage?.output_tokens ?? 0,
-      };
-      if (m.subtype === "error_max_turns") r.text = t("error.turnLimit");
-      result = r;
-      cb.onResult?.(r);
-    }
+    emit(parser.line(m));
   };
 
   proc.stdout.on("data", (d: Buffer) => {
@@ -276,25 +156,21 @@ export function runClaude(
   });
   proc.on("error", (err: NodeJS.ErrnoException) => {
     spawnError = true;
-    cb.onError?.(
-      err.code === "ENOENT"
-        ? t("error.cliNotFound")
-        : err.message,
-    );
+    cb.onError?.(err.code === "ENOENT" ? t("error.cliNotFound", { agent: agent.label }) : err.message);
   });
   proc.on("close", (code) => {
     if (buf.trim()) handle(buf.trim());
-    if (!result && !spawnError) {
+    if (!spawnError && !cancelled) emit(parser.end(code));
+    if (!result && !spawnError && !reportedError) {
       if (cancelled) cb.onError?.(t("error.stopped"));
-      else if (code !== 0)
-        cb.onError?.(stderr.trim() || t("error.exitCode", { code: String(code) }));
+      else if (code !== 0) cb.onError?.(stderr.trim() || t("error.exitCode", { command: agent.command, code: String(code) }));
     }
     cb.onClose?.();
     resolveDone(result);
   });
 
   proc.stdin.on("error", () => {});
-  proc.stdin.end(req.prompt, "utf8");
+  proc.stdin.end(agent.stdin(req), "utf8");
 
   return {
     done,
@@ -307,15 +183,16 @@ export function runClaude(
   };
 }
 
-/** `claude --version`, for the settings "Test" button. */
-export function claudeVersion(claudePath: string): Promise<string> {
-  const exe = resolveExecutable(claudePath || "claude");
+/** `<cli> --version`, for the settings "Test" button. */
+export function agentVersion(agent: AgentAdapter, exePath: string): Promise<string> {
+  const plan = spawnPlan(resolveExecutable(exePath || agent.command), ["--version"]);
   return new Promise((resolve, reject) => {
-    execFile(
-      exe,
-      ["--version"],
-      { windowsHide: true, shell: IS_WIN && exe.toLowerCase().endsWith(".cmd"), env: buildEnv(false) },
-      (err, stdout) => (err ? reject(err instanceof Error ? err : new Error("claude --version failed")) : resolve(stdout.trim())),
+    execFile(plan.file, plan.args, { windowsHide: true, shell: plan.shell, env: buildEnv(false, agent) }, (err, stdout) =>
+      err ? reject(err instanceof Error ? err : new Error(`${agent.command} --version failed`)) : resolve(stdout.trim()),
     );
   });
+}
+
+export function agentById(id: AgentId): AgentAdapter {
+  return AGENTS[id];
 }

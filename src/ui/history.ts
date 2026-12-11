@@ -5,6 +5,7 @@ import type { HistoryEntry } from "../history";
 import { ConfirmModal } from "./confirm";
 import { DiffModal } from "./diff";
 import { clock } from "../time";
+import { revertEntry } from "../agent-edits.ts";
 
 export const HISTORY_VIEW = "claude-studio-history";
 
@@ -123,7 +124,12 @@ export class HistoryView extends ItemView {
 
   private async revert(e: HistoryEntry) {
     const file = this.app.vault.getAbstractFileByPath(e.file!);
-    if (!(file instanceof TFile)) return new Notice(t("history.noteGone"));
+    if (!(file instanceof TFile)) {
+      // A note an agent deleted in a direct-edit turn comes back from its snapshot.
+      if (!e.before || file) return new Notice(t("history.noteGone"));
+      await revertEntry(this.plugin, e.id);
+      return new Notice(t("history.reverted", { name: e.file!.split("/").pop()!.replace(/\.md$/, "") }));
+    }
     const current = await this.plugin.actions.readCurrent(file);
     const changedSince = current !== e.after;
     // A new note revert means deleting it; ask explicitly.

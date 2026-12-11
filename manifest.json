@@ -1,9 +1,9 @@
 {
   "id": "claude-studio",
   "name": "Claude Studio",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "minAppVersion": "1.7.2",
-  "description": "Notion-style AI writing, chat and vault tools powered by your local Claude Code CLI.",
+  "description": "Notion-style AI writing, chat and vault tools powered by your local Claude Code, Codex or Gemini CLI.",
   "author": "Siulved54",
   "authorUrl": "https://github.com/perezamadorluisenrique-gif",
   "isDesktopOnly": true
