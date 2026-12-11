@@ -1,20 +1,29 @@
 import { App, FileSystemAdapter, TFile, getAllTags } from "obsidian";
 import { t } from "./i18n";
 import type { StudioSettings } from "./settings";
-import { runClaude, resolveExecutable, type RateLimitInfo, type RunCallbacks, type RunHandle, type RunRequest } from "./runner";
+import { detectAgent, runAgent, resolveExecutable, type RateLimitInfo, type RunCallbacks, type RunHandle, type RunRequest } from "./runner";
+import { accessOf, agentOf, modelFor, type Access, type AgentAdapter, type AgentId } from "./agents.ts";
+import { agentSettings } from "./settings";
 import { denyRules, isExcludedPath, parsePatterns } from "./util";
 
 const NO_TOOLS =
   "You have no tools in this run: do not search, read files or call functions, and never write tool-call markup. Everything you need is in the request; if something is missing, work with what is there.";
 
-export type RunSpec = Omit<RunRequest, "cwd" | "settings"> & { label?: string };
+export type RunSpec = Omit<RunRequest, "cwd" | "settings" | "access"> & {
+  label?: string;
+  /** Defaults to what `tools` implies (none, read or write). */
+  access?: Access;
+  /** Run with this agent instead of the one picked in settings (the usage check is Claude's). */
+  agent?: AgentId;
+};
 
 /** Everything that talks to the CLI goes through here so exclusions and status are applied once. */
 export class Core {
   private active = new Set<RunHandle>();
   private listeners = new Set<(running: string[]) => void>();
   private labels = new Map<RunHandle, string>();
-  detectedPath = "";
+  /** Paths found by Detect at startup, per agent, when the settings leave the path empty. */
+  detected: Partial<Record<AgentId, string>> = {};
   /** Receives the usage-limit snapshot every run reports. */
   usageSink?: (info: RateLimitInfo) => void;
 
@@ -36,16 +45,32 @@ export class Core {
     return this.app.vault.getName();
   }
 
-  claudePath(): string {
-    return resolveExecutable(this.settings.claudePath || this.detectedPath || "claude");
+  /** The agent CLI picked in settings. */
+  agent(id?: AgentId): AgentAdapter {
+    return agentOf(id ?? this.settings.agent);
   }
 
-  model(m?: string): string {
-    const s = this.settings;
-    if (!m || m === "fast") return s.fastModel;
-    if (m === "write") return s.writeModel;
-    if (m === "chat") return s.chatModel;
-    return m;
+  cliPath(id?: AgentId): string {
+    const a = this.agent(id);
+    return resolveExecutable(agentSettings(this.settings, a.id).path || this.detected[a.id] || a.command);
+  }
+
+  /** Looks for the picked agent's CLI once, when its path is left empty. */
+  detectInBackground() {
+    const a = this.agent();
+    if (agentSettings(this.settings, a.id).path || this.detected[a.id]) return;
+    void detectAgent(a).then((p) => {
+      if (p) this.detected[a.id] = p;
+    });
+  }
+
+  claudePath(): string {
+    return this.cliPath("claude");
+  }
+
+  model(m?: string, id?: AgentId): string {
+    const a = this.agent(id);
+    return modelFor(a.id, m, agentSettings(this.settings, a.id).models);
   }
 
   patterns(): string[] {
@@ -82,7 +107,7 @@ export class Core {
   }
 
   run(spec: RunSpec, cb: RunCallbacks): RunHandle {
-    // Filled in once `runClaude` returns; `onClose` can fire before that, when it is still empty.
+    // Filled in once `runAgent` returns; `onClose` can fire before that, when it is still empty.
     const started: { handle?: RunHandle } = {};
     const close = cb.onClose;
     const wrapped: RunCallbacks = {
@@ -100,18 +125,24 @@ export class Core {
         close?.();
       },
     };
-    const handle = (started.handle = runClaude(
-      this.claudePath(),
+    const agent = this.agent(spec.agent);
+    const access = spec.access ?? accessOf(spec.tools);
+    const handle = (started.handle = runAgent(
+      agent,
+      this.cliPath(agent.id),
       {
         ...spec,
+        access,
         // Without this, tool-less runs sometimes "call" tools as plain text (seen in recaps).
-        system: spec.tools?.length === 0 ? [spec.system, NO_TOOLS].filter(Boolean).join("\n\n") : spec.system,
-        model: this.model(spec.model),
+        // The other CLIs can't switch their tools off, so for them it is the only guard.
+        system: access === "none" ? [spec.system, NO_TOOLS].filter(Boolean).join("\n\n") : spec.system,
+        model: this.model(spec.model, agent.id),
         cwd: this.vaultPath(),
-        settings: this.denySettings(),
+        // Only Claude Code takes deny rules per run; the others are told the list in the chat prompt.
+        settings: agent.enforcesDenyRules ? this.denySettings() : undefined,
       },
       wrapped,
-      { stripApiKey: this.settings.stripApiKey },
+      { stripApiKey: agentSettings(this.settings, agent.id).stripApiKey },
     ));
     this.active.add(handle);
     this.labels.set(handle, spec.label ?? t("work.working"));

@@ -1,8 +1,8 @@
 # Claude Studio
 
-Notion-style AI inside Obsidian, powered by your local **Claude Code CLI**. It uses the CLI's logged-in session (your Claude plan), so there is no API key to configure. The vault's `CLAUDE.md` shapes every answer, because the CLI runs with the vault as its working directory.
+Notion-style AI inside Obsidian, powered by the agent CLI you already use: **Claude Code**, **OpenAI Codex** or **Google Gemini CLI**. It runs with the CLI's own login (your Claude, ChatGPT or Google plan), so there is no API key to configure. The CLI runs with the vault as its working directory, so the vault's `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` shapes every answer.
 
-Desktop only. It needs the [Claude Code CLI](https://docs.claude.com/en/docs/claude-code) installed and logged in.
+Desktop only. It needs one of these installed and logged in: [Claude Code](https://code.claude.com/docs), [OpenAI Codex CLI](https://developers.openai.com/codex) or [Gemini CLI](https://github.com/google-gemini/gemini-cli). Pick it in **Settings → Claude Studio → Agent**.
 
 **Interface languages:** English, 简体中文, 日本語, 한국어, Español, Deutsch, Français, Português (Brasil), Русский and Italiano, following Obsidian's language setting. A translation that reads wrong? [Open an issue](https://github.com/perezamadorluisenrique-gif/claude-studio/issues/new/choose) with the text and what it should say.
 
@@ -17,10 +17,12 @@ Desktop only. It needs the [Claude Code CLI](https://docs.claude.com/en/docs/cla
 | **Link checker** | Any `[[link]]` in an answer that points to a note that doesn't exist is flagged before you accept, with a one-click *Unlink them*. |
 | **Selection toolbar** | Appears when you select text. It shows *Ask Claude* plus every action with `bubble: true`. |
 | **Ghost text** | *Continue writing* streams a suggestion in grey at the cursor. `Tab` accepts it; typing or `Esc` dismisses it. |
-| **Chat panel** | Asks questions about the vault. Claude can Read/Grep/Glob your notes but never edit them, and it cites notes as `[[links]]` you can click. Conversations resume through `--resume` and are kept per chat. Sibling vaults (Settings) can be searched read-only and are cited with `obsidian://` links. |
+| **Chat panel** | Asks questions about the vault and, if you want, changes notes. The agent searches and reads your notes and cites them as `[[links]]` you can click. Conversations resume per chat. Sibling vaults (Settings) can be searched read-only and are cited with `obsidian://` links. |
+| **Agent edits you approve** | By default the chat's agent never writes a file: it proposes each change, you see a diff, and only **Accept** writes it (each accepted change is in History and can be undone). Switch to *Edit directly* and the agent edits with its own tools instead: your notes are snapshotted before the turn, the turn lists every file it added, changed or deleted, and **Revert all** puts them back. Or keep the chat *Read only*. |
+| **Three agents** | Claude Code, OpenAI Codex CLI and Google Gemini CLI, each with its own path, *Detect* and *Test*, its own fast/write/chat models and its own *Use my subscription* switch. Actions written for Claude (`model: haiku`) keep working on the others. |
 | **Whole-note actions** | Rewrites always go through a diff view first and are applied as a minimal edit, so undo, folds and scroll position survive. |
 | **History** | Logs every run with model, time and cost. Applied changes keep before/after snapshots, so you can **revert** them from the panel. |
-| **Usage limits** | Your current 5-hour session and weekly usage as two bars, with when each one resets. The status bar shows the session percentage; click it for the full view. It updates after every run at no extra cost, and *Check now* sends one tiny request. |
+| **Usage limits** | Your current 5-hour session and weekly usage as two bars, with when each one resets. The status bar shows the session percentage; click it for the full view. It updates after every run at no extra cost, and *Check now* sends one tiny request. Claude Code only: the other CLIs don't report their limits. |
 | **Vault tools** | Suggest tags/categories (from your existing vocabulary only) · Extract selection to a new note · Recap today / last 7 days · Carry open tasks into today's daily note · Create a Base from a description · Send tasks to the project hub · Project status from the hub and related notes. |
 | **Clippings** (opt-in) | New notes in `Clippings/` get a `summary` property. |
 
@@ -36,12 +38,14 @@ Edits reload instantly, and every action also becomes a command you can bind to 
 
 ## Privacy
 
-*Never send these notes* (paths, names, folders) and *never send notes with these tags* are enforced twice:
+*Never send these notes* (paths, names, folders) and *never send notes with these tags* are enforced twice with Claude Code:
 
 1. The plugin never puts those notes into the context it sends.
 2. Every CLI call receives them as `--settings` deny rules for `Read`/`Edit`.
 
 The second layer matters for sibling vaults: a vault's own `.claude/settings.json` only applies when the CLI runs inside that vault. This was tested: without the plugin's rules, a cross-vault search returns a note the deny list names; with them, it doesn't.
+
+**With Codex or Gemini CLI only the first layer applies.** Those CLIs can't take per-run deny rules, so the plugin still never sends excluded notes itself and the chat asks the agent not to open them, but the agent's own file tools could read them. Settings and the chat say so when you have exclusions. Use Claude Code if that matters. Codex and Gemini also never get sibling vaults as extra writable folders, and in the chat's review mode they run read-only (Codex `--sandbox read-only`, Gemini `--approval-mode default`, which refuses edits when nothing can ask).
 
 ## For other plugins and scripts
 
@@ -62,18 +66,19 @@ URIs:
 
 ## Requirements and disclosures
 
-- **Desktop only.** The plugin starts the `claude` command-line program on your computer, which Obsidian on mobile cannot do.
-- **Install and log in to Claude Code first.** Run `claude` once in a terminal. The plugin looks for it in the usual install locations, or you can set the path in its settings.
-- **Your notes leave your computer.** What you send (the selection, the note around the cursor, linked notes, or what Claude reads while answering in the chat) is processed by Claude through the CLI, under the terms of your own Claude plan. The plugin has no server of its own and no telemetry.
-- **Cost.** Runs use your Claude plan's limits; the history and usage views show what each run took.
-- **Why it uses Node.js modules, and exactly what for.** The plugin's whole job is to run your own `claude` program, so it needs things Obsidian's API doesn't offer. Each use is listed here:
-  - `child_process` (shell execution): starts the `claude` command-line program for each run (`spawn`, no shell except for the Windows `claude.cmd` shim), asks it for `--version` when you press *Test*, looks for it with `where claude` (Windows) or `sh -lc "command -v claude"` (macOS/Linux) when you press *Detect*, and runs `taskkill` on Windows to stop a run you cancel.
-  - `fs` (direct filesystem access), only for these reads, none of them in your vault: checking that the `claude` program exists at its usual install paths and, for the Windows `.cmd` shim, reading that one small file to find the real `.exe`; and reading Obsidian's own `obsidian.json` to list your other vaults for the *Sibling vaults* setting. The plugin never writes outside your vault through `fs`; vault notes are always read and written through Obsidian's API.
-  - Environment and system information (`os.homedir()`, `process.platform` and the `HOME` and `APPDATA` variables): only to build those install and `obsidian.json` paths per operating system. Nothing is sent anywhere or used to identify you. The CLI process also receives a copy of your environment (so it finds its own login and `PATH`), minus `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` when *Use my subscription* is on.
+- **Desktop only.** The plugin starts the agent's command-line program (`claude`, `codex` or `gemini`) on your computer, which Obsidian on mobile cannot do.
+- **Install and log in to your agent first.** Run `claude`, `codex` or `gemini` once in a terminal. The plugin looks for it in the usual install locations, or you can set the path in its settings.
+- **Your notes leave your computer.** What you send (the selection, the note around the cursor, linked notes, or what the agent reads while answering in the chat) is processed by the agent's provider through its CLI: Anthropic for Claude Code, OpenAI for Codex, Google for Gemini CLI, under the terms of your own plan with them. The plugin has no server of its own and no telemetry; it makes no network requests itself.
+- **Cost.** Runs use your plan's limits with that provider; the history shows what each run took (cost only where the CLI reports it).
+- **Why it uses Node.js modules, and exactly what for.** The plugin's whole job is to run your own agent program, so it needs things Obsidian's API doesn't offer. Each use is listed here:
+  - `child_process` (shell execution): starts the agent's command-line program (`claude`, `codex` or `gemini`) for each run (`spawn`, no shell except for a Windows npm `.cmd` shim, whose arguments are then quoted), with the prompt written to its standard input. It also asks it for `--version` when you press *Test*, looks for it with `where <name>` (Windows) or `sh -lc "command -v <name>"` (macOS/Linux) when you press *Detect* or when the path is empty at startup, and runs `taskkill` on Windows to stop a run you cancel.
+  - `fs` (direct filesystem access), only for these reads, none of them in your vault: checking that the agent program exists at its usual install paths and, for a Windows `.cmd` shim, reading that one small file to find the real `.exe`; and reading Obsidian's own `obsidian.json` to list your other vaults for the *Sibling vaults* setting. The plugin never writes outside your vault through `fs`; vault notes are always read and written through Obsidian's API.
+  - Environment and system information (`os.homedir()`, `process.platform` and the `HOME` and `APPDATA` variables): only to build those install and `obsidian.json` paths per operating system. Nothing is sent anywhere or used to identify you. The CLI process also receives a copy of your environment (so it finds its own login and `PATH`), minus that agent's API key variables when *Use my subscription* is on: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` for Claude Code, `CODEX_API_KEY` and `OPENAI_API_KEY` for Codex, `GEMINI_API_KEY` and `GOOGLE_API_KEY` for Gemini CLI.
 - **Vault listing.** The plugin lists your notes to find the ones that link to the note you're working on, to match project hubs and profiles, to suggest tags, folders and properties, and to find your Actions and Profiles notes. File paths stay on your computer unless a note you chose as context is sent.
+- **Snapshots for direct edits.** Only when the chat is set to *Edit directly*: before each turn the plugin reads your text files through Obsidian's API (up to 50 MB in total, smallest first) and keeps them in memory, so it can show and revert what the agent changed. The before/after of each changed file is saved in the plugin's `history.json` in your vault, like every other applied change; nothing is sent anywhere. Files over that budget, binary files and anything outside the vault or in hidden folders can't be reverted, and the turn says so.
 - **Clipboard.** Only when you press a *Copy* button on an answer; the plugin never reads the clipboard.
 - **No default hotkey.** *Open AI palette* has no shortcut so it can't clash with yours. Assign one in **Settings → Hotkeys** (search "Claude Studio"); every action is also a command you can bind.
-- **Nothing is changed without you.** Answers are inserted only after you accept them, whole-note rewrites go through a diff first, and every applied change can be reverted from the History panel.
+- **Nothing is changed without you.** Answers are inserted only after you accept them, whole-note rewrites and the chat's proposed changes go through a diff first, and every applied change can be reverted from the History panel. The one exception is the chat's *Edit directly* mode, which you turn on yourself: the agent writes with its own tools, and each turn can be reverted at once.
 
 ## Installation
 
@@ -90,7 +95,9 @@ npm run build        # tsc + esbuild → main.js
 
 Code map:
 
-- `src/runner.ts`: spawns the CLI (`stream-json`, partial messages, stdin prompt) and resolves the npm `.cmd` shim to the native exe
+- `src/agents.ts`: one adapter per agent CLI (Claude Code, Codex, Gemini CLI): arguments, API key variables, install paths and the parser of its JSON stream. Adding an agent is one more adapter
+- `src/runner.ts`: the one place a CLI is started (stdin prompt, Windows `.cmd` shim, cancel)
+- `src/edits.ts`, `src/agent-edits.ts`: the chat's proposed changes (parse, apply, review with a diff) and direct-edit turns (snapshot, list, revert)
 - `src/core.ts`: exclusions and deny rules, model aliases, status
 - `src/context.ts`: chips and prompt assembly
 - `src/library.ts`: actions and profiles

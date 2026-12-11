@@ -3,15 +3,32 @@ import { t } from "./i18n";
 import * as fs from "fs";
 import * as path from "path";
 import type ClaudeStudio from "./main";
-import { claudeVersion, detectClaude } from "./runner";
+import { agentVersion, detectAgent } from "./runner";
 import { moreDefinitions } from "./more-link.ts";
+import { AGENT_IDS, AGENTS, type AgentId, type ModelAliases } from "./agents.ts";
+import type { ChatEditMode } from "./edits.ts";
 
 export interface StudioSettings {
+  /** The CLI every run goes through. */
+  agent: AgentId;
   claudePath: string;
+  /** "Use my subscription" for Claude Code (name kept from the single-CLI versions). */
   stripApiKey: boolean;
   fastModel: string;
   writeModel: string;
   chatModel: string;
+  codexPath: string;
+  codexStripApiKey: boolean;
+  codexFastModel: string;
+  codexWriteModel: string;
+  codexChatModel: string;
+  geminiPath: string;
+  geminiStripApiKey: boolean;
+  geminiFastModel: string;
+  geminiWriteModel: string;
+  geminiChatModel: string;
+  /** What the chat may do to notes: nothing, propose changes for review, or edit directly with a revert per turn. */
+  chatEdits: ChatEditMode;
   libraryFolder: string;
   notesFolder: string;
   hubFolder: string;
@@ -31,11 +48,25 @@ export interface StudioSettings {
 }
 
 export const DEFAULT_SETTINGS: StudioSettings = {
+  agent: "claude",
   claudePath: "",
   stripApiKey: true,
   fastModel: "haiku",
   writeModel: "sonnet",
   chatModel: "sonnet",
+  codexPath: "",
+  codexStripApiKey: true,
+  // Empty: the model set in Codex's own config.toml.
+  codexFastModel: "",
+  codexWriteModel: "",
+  codexChatModel: "",
+  geminiPath: "",
+  geminiStripApiKey: true,
+  // `flash` is one of the Gemini CLI's documented aliases; empty means its default (`auto`).
+  geminiFastModel: "flash",
+  geminiWriteModel: "",
+  geminiChatModel: "",
+  chatEdits: "review",
   libraryFolder: "Templates/AI",
   notesFolder: "Notes",
   hubFolder: "Notes/Project Roots",
@@ -78,16 +109,37 @@ export function knownVaults(currentPath: string): KnownVault[] {
   }
 }
 
+/** The setting keys that belong to one agent. Claude keeps the names it had before there were other agents. */
+export function agentKeys(id: AgentId) {
+  if (id === "claude") return { path: "claudePath", strip: "stripApiKey", fast: "fastModel", write: "writeModel", chat: "chatModel" } as const;
+  return { path: `${id}Path`, strip: `${id}StripApiKey`, fast: `${id}FastModel`, write: `${id}WriteModel`, chat: `${id}ChatModel` } as const;
+}
+
+export function agentSettings(s: StudioSettings, id: AgentId): { path: string; stripApiKey: boolean; models: ModelAliases } {
+  const k = agentKeys(id);
+  const r = s as unknown as Record<string, unknown>;
+  const str = (key: string) => {
+    const v = r[key];
+    return typeof v === "string" ? v : "";
+  };
+  return { path: str(k.path), stripApiKey: r[k.strip] !== false, models: { fast: str(k.fast), write: str(k.write), chat: str(k.chat) } };
+}
+
+const AGENT_TEXT_KEYS = AGENT_IDS.flatMap((id) => {
+  const k = agentKeys(id);
+  return [k.path, k.fast, k.write, k.chat];
+});
+
 type NumberKey = "contextChars" | "linkedNotes" | "linkedNoteChars";
 const FOLDER_KEYS = ["libraryFolder", "notesFolder", "hubFolder", "basesFolder", "clippingsFolder"];
-const TRIMMED_KEYS = ["claudePath", "fastModel", "writeModel", "chatModel", "clippingsProperty"];
+const TRIMMED_KEYS = [...AGENT_TEXT_KEYS, "clippingsProperty"];
 
 /** The slice of the 1.13 definitions the pre-1.13 renderer reads, typed locally so the review linter doesn't mistake it for use of the new API. */
 interface LegacyItem {
   name?: string;
   desc?: string;
   render?: (setting: Setting) => void;
-  control?: { type: string; key: string; rows?: number; min?: number };
+  control?: { type: string; key: string; rows?: number; min?: number; placeholder?: string };
 }
 interface LegacyGroup {
   type: string;
@@ -122,7 +174,13 @@ export class StudioSettingTab extends PluginSettingTab {
 
   getSettingDefinitions(): SettingDefinitionItem[] {
     const s = this.plugin.settings;
-    const model = (name: string, desc: string, key: string) => ({ name, desc, control: { type: "text" as const, key, defaultValue: DEFAULT_SETTINGS[key as "fastModel"] } });
+    const agent = AGENTS[s.agent] ?? AGENTS.claude;
+    const keys = agentKeys(agent.id);
+    const model = (name: string, desc: string, key: string) => ({
+      name,
+      desc,
+      control: { type: "text" as const, key, defaultValue: (DEFAULT_SETTINGS as unknown as Record<string, string>)[key] ?? "", placeholder: t("settings.modelDefault") },
+    });
     const folder = (name: string, desc: string, key: string) => ({ name, desc, control: { type: "text" as const, key, defaultValue: DEFAULT_SETTINGS[key as "libraryFolder"] } });
     const num = (name: string, desc: string, key: NumberKey) => ({
       name,
@@ -157,22 +215,29 @@ export class StudioSettingTab extends PluginSettingTab {
         type: "group",
         heading: t("settings.cliHeading"),
         items: [
-          { name: t("settings.cliPath"), desc: t("settings.cliPathDesc"), aliases: ["claude", "detect", "test"], render: (setting: Setting) => this.cliPathRow(setting) },
+          { name: t("settings.agent"), desc: t("settings.agentDesc"), aliases: ["codex", "gemini", "claude", "agent"], render: (setting: Setting) => this.agentRow(setting) },
+          { name: t("settings.cliPath"), desc: t("settings.cliPathDesc", { command: agent.command }), aliases: ["claude", "codex", "gemini", "detect", "test"], render: (setting: Setting) => this.cliPathRow(setting) },
           {
             name: t("settings.subscription"),
-            desc: t("settings.subscriptionDesc"),
-            control: { type: "toggle", key: "stripApiKey", defaultValue: DEFAULT_SETTINGS.stripApiKey },
+            desc: t("settings.subscriptionDesc", { keys: agent.apiKeyEnv.join(", ") }),
+            control: { type: "toggle", key: keys.strip, defaultValue: true },
           },
+          ...(agent.enforcesDenyRules ? [] : [{ name: t("settings.privacyLimit"), desc: t("settings.privacyLimitDesc", { agent: agent.label }) }]),
         ],
       },
       {
         type: "group",
         heading: t("settings.modelsHeading"),
         items: [
-          model(t("settings.modelFast"), t("settings.modelFastDesc"), "fastModel"),
-          model(t("settings.modelWrite"), t("settings.modelWriteDesc"), "writeModel"),
-          model(t("settings.modelChat"), t("settings.modelChatDesc"), "chatModel"),
+          model(t("settings.modelFast"), t("settings.modelFastDesc"), keys.fast),
+          model(t("settings.modelWrite"), t("settings.modelWriteDesc"), keys.write),
+          model(t("settings.modelChat"), t("settings.modelChatDesc"), keys.chat),
         ],
+      },
+      {
+        type: "group",
+        heading: t("settings.chatEditsHeading"),
+        items: [{ name: t("settings.chatEdits"), desc: t("settings.chatEditsDesc"), aliases: ["review", "approve", "edit", "revert"], render: (setting: Setting) => this.chatEditsRow(setting) }],
       },
       {
         type: "group",
@@ -232,22 +297,54 @@ export class StudioSettingTab extends PluginSettingTab {
     ];
   }
 
-  private cliPathRow(setting: Setting) {
+  private agentRow(setting: Setting) {
     const s = this.plugin.settings;
     setting
+      .setName(t("settings.agent"))
+      .setDesc(t("settings.agentDesc"))
+      .addDropdown((d) => {
+        for (const id of AGENT_IDS) d.addOption(id, AGENTS[id].label);
+        d.setValue(s.agent).onChange(async (v) => {
+          await this.setControlValue("agent", v);
+          this.plugin.core.detectInBackground();
+          this.refresh();
+        });
+      });
+  }
+
+  private chatEditsRow(setting: Setting) {
+    const s = this.plugin.settings;
+    setting
+      .setName(t("settings.chatEdits"))
+      .setDesc(t("settings.chatEditsDesc"))
+      .addDropdown((d) =>
+        d
+          .addOption("review", t("chatEdits.review"))
+          .addOption("direct", t("chatEdits.direct"))
+          .addOption("off", t("chatEdits.off"))
+          .setValue(s.chatEdits)
+          .onChange((v) => void this.setControlValue("chatEdits", v)),
+      );
+  }
+
+  private cliPathRow(setting: Setting) {
+    const s = this.plugin.settings;
+    const agent = AGENTS[s.agent] ?? AGENTS.claude;
+    const key = agentKeys(agent.id).path;
+    setting
       .setName(t("settings.cliPath"))
-      .setDesc(t("settings.cliPathDesc"))
+      .setDesc(t("settings.cliPathDesc", { command: agent.command }))
       .addText((tx) =>
         tx
           .setPlaceholder(t("settings.cliPathPlaceholder"))
-          .setValue(s.claudePath)
-          .onChange((v) => void this.setControlValue("claudePath", v)),
+          .setValue(agentSettings(s, agent.id).path)
+          .onChange((v) => void this.setControlValue(key, v)),
       )
       .addButton((b) =>
         b.setButtonText(t("settings.detect")).onClick(async () => {
-          const found = await detectClaude();
-          if (!found) return new Notice(t("settings.cliNotFound"));
-          await this.setControlValue("claudePath", found);
+          const found = await detectAgent(agent);
+          if (!found) return new Notice(t("settings.cliNotFound", { agent: agent.label, command: agent.command }));
+          await this.setControlValue(key, found);
           this.refresh();
         }),
       )
@@ -256,10 +353,11 @@ export class StudioSettingTab extends PluginSettingTab {
           .setButtonText(t("settings.test"))
           .setCta()
           .onClick(async () => {
+            const exe = this.plugin.core.cliPath(agent.id);
             try {
-              const v = await claudeVersion(this.plugin.claudePath());
+              const v = await agentVersion(agent, exe);
               setting.setDesc(t("settings.connected", { version: v }));
-              new Notice(t("notice.cliVersion", { version: v, path: this.plugin.claudePath() }));
+              new Notice(t("notice.cliVersion", { version: v, path: exe }));
             } catch (e) {
               setting.setDesc(t("settings.failed", { error: (e as Error).message }));
             }
@@ -311,6 +409,6 @@ export class StudioSettingTab extends PluginSettingTab {
           if (v.trim() !== "" && Number.isInteger(n) && n >= (c.min ?? 0)) void this.setControlValue(c.key, n);
         }),
       );
-    else if (c.type === "text") setting.addText((tx) => tx.setValue(text).onChange((v) => void this.setControlValue(c.key, v)));
+    else if (c.type === "text") setting.addText((tx) => tx.setPlaceholder(c.placeholder ?? "").setValue(text).onChange((v) => void this.setControlValue(c.key, v)));
   }
 }

@@ -1,7 +1,7 @@
 {
   "name": "claude-studio",
-  "version": "0.1.4",
-  "description": "Claude Studio for Obsidian - Notion-style AI writing, chat and vault tools powered by your local Claude Code CLI.",
+  "version": "0.2.0",
+  "description": "Claude Studio for Obsidian - Notion-style AI writing, chat and vault tools powered by your local Claude Code, Codex or Gemini CLI.",
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",

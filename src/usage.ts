@@ -56,7 +56,8 @@ export class UsageStore extends Events {
     this.checking = true;
     this.trigger("changed");
     try {
-      await this.core.complete({ prompt: "ok", model: "fast", tools: [], persist: false, label: t("usage.checkingLabel") });
+      // Usage limits are Claude Code's; the check asks Claude whichever agent is picked.
+      await this.core.complete({ prompt: "ok", model: "fast", tools: [], persist: false, agent: "claude", label: t("usage.checkingLabel") });
     } finally {
       this.checking = false;
       this.trigger("changed");
